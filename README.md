@@ -21,68 +21,7 @@ An academic PDF Question-Answering system built with **Retrieval-Augmented Gener
 
 ---
 
-## 2. Code & Function Flow Diagrams (For 5-Slide Presentation & Report)
-
-### 2.1. Offline Data Preparation & FAISS Indexing (`download_data.py` → `src/ingest.py`)
-
-```mermaid
-flowchart LR
-    A["download_data.py: download_and_extract()"] --> B["AllenAI QASPER v0.3 JSONs"]
-    B --> C["extract_valid_qas() + arXiv PDF Download"]
-    C --> D["data/pdfs/ (16 PDFs) + data/test_50_questions.json"]
-    D --> E["src/ingest.py: build_index()"]
-    E --> F["extract_pdf_chunks(chunk_size=250, overlap=50)"]
-    F --> G["chunk_text() -> 476 Chunks"]
-    G --> H["BAAI/bge-small-en-v1.5 encode(normalize=True)"]
-    H --> I["faiss.IndexFlatIP -> data/faiss_index.bin + chunks_metadata.json"]
-```
-
-### 2.2. Online RAG Pipeline & Web UI Request Flow (`web/` → `app.py` → `src/`)
-
-```mermaid
-flowchart TD
-    UI["web/app.js: submitQuestion() / uploadSelectedFiles()"] -->|"POST /api/ask"| API_ASK["app.py: api_ask() -> _ask_sync()"]
-    UI -->|"POST /api/upload"| API_UP["app.py: api_upload() -> _index_pdfs_sync()"]
-    UI -->|"GET /api/status"| API_ST["app.py: api_status()"]
-
-    API_UP --> EXT["src/ingest.py: extract_pdf_chunks()"]
-    EXT --> ADD["RAGRetriever.add_chunks() -> FAISS Index"]
-
-    API_ASK --> PIPE["src/pipeline.py: RAGPipeline.ask()"]
-    PIPE --> RET["src/retriever.py: RAGRetriever.retrieve()"]
-    RET --> FAISS["search_faiss_candidates()"]
-
-    FAISS -->|"use_reranker=False (Baseline)"| TOPK["Select Top-k Dense Passages"]
-    FAISS -->|"use_reranker=True (Main, initial_k=20)"| RERANK["rerank_candidates() via ms-marco-MiniLM-L6-v2"]
-    RERANK --> TOPK
-
-    TOPK --> GEN["src/generator.py: RAGGenerator.generate()"]
-    GEN --> LLM["Qwen2.5-1.5B-Instruct (torch.inference_mode)"]
-    LLM --> RESP["JSON: answer, elapsed, chunks (source, page, score)"]
-    RESP --> RENDER["web/app.js: renderSafeMarkdown() + buildSourceCard()"]
-```
-
-### 2.3. Validation & Test Evaluation Pipeline (`eval/`)
-
-```mermaid
-flowchart LR
-    DEV["qasper-dev-v0.3.json"] --> VAL["eval/validate_dev.py: load_dev_subset()"]
-    VAL --> ABL["evaluate_chunk_config(150, 250, 350)"]
-    ABL --> CSV_DEV["eval/dev_validation_summary.csv"]
-
-    TEST["data/test_50_questions.json"] --> EVAL["eval/evaluate.py: run_evaluation()"]
-    EVAL --> BASE["Baseline: retrieve(use_reranker=False)"]
-    EVAL --> MAIN["Main Model: retrieve(use_reranker=True)"]
-    BASE --> METRICS["check_recall_at_k() | compute_f1() | HallucinationChecker.is_hallucinated()"]
-    MAIN --> METRICS
-    METRICS --> CSV_TEST["eval/results_comparison.csv"]
-    CSV_TEST --> ANA["eval/analyze_results.py: summarize_results() -> main()"]
-    ANA --> PNG["eval/metrics_comparison.png"]
-```
-
----
-
-## 3. Dataset & Train / Validation / Test Split
+## 2. Dataset & Train / Validation / Test Split
 
 The project uses the public scientific paper QA dataset **QASPER** (`allenai/qasper` v0.3), downloaded via [`download_data.py`](download_data.py):
 
@@ -96,7 +35,7 @@ The project uses the public scientific paper QA dataset **QASPER** (`allenai/qas
 
 ---
 
-## 4. Setup & How to Run
+## 3. Setup & How to Run
 
 ```bash
 # 1. Create and activate a virtual environment
@@ -173,9 +112,9 @@ Rag_Document_Chat/
 
 ---
 
-## 5. Experimental Results
+## 4. Experimental Results
 
-### 5.1. Validation Ablation (`qasper-dev-v0.3.json`, 50 questions / 20 papers)
+### 4.1. Validation Ablation (`qasper-dev-v0.3.json`, 50 questions / 20 papers)
 
 Retrieval results on the `validation` split ([`eval/dev_validation_summary.csv`](eval/dev_validation_summary.csv)) across `chunk_size` settings (`overlap = 50`, `initial_k = 20`):
 
@@ -187,7 +126,7 @@ Retrieval results on the `validation` split ([`eval/dev_validation_summary.csv`]
 
 `chunk_size = 250 words` (`overlap = 50`) was selected because it delivered the strongest consistent gain from reranking (**+6.0 percentage points** on both `Recall@3` and `Recall@5`) while keeping every chunk safely within the 512-token limit of `ms-marco-MiniLM-L6-v2` and `nli-deberta-v3-small`.
 
-### 5.2. Test Evaluation (50 Test Questions, `Top-k = 3` for LLM)
+### 4.2. Test Evaluation (50 Test Questions, `Top-k = 3` for LLM)
 
 | Metric | Baseline (No Reranker) | Main Model (With Reranker) | Delta |
 | :--- | :---: | :---: | :---: |
@@ -202,7 +141,7 @@ Retrieval results on the `validation` split ([`eval/dev_validation_summary.csv`]
 
 ---
 
-## 6. Error Analysis
+## 5. Error Analysis
 
 ### Reranker Rescue Examples (Baseline Miss → Main Model Hit)
 
