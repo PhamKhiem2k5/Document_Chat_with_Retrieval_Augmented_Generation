@@ -80,12 +80,17 @@ class RAGGenerator:
     )
     inputs = self.tokenizer([text_input], return_tensors="pt").to(self.device)
 
-    with torch.no_grad():
+    pad_token_id = (
+        self.tokenizer.pad_token_id
+        if self.tokenizer.pad_token_id is not None
+        else self.tokenizer.eos_token_id
+    )
+    with torch.inference_mode():
       generated_ids = self.model.generate(
           **inputs,
           max_new_tokens=180,
           do_sample=False,
-          pad_token_id=self.tokenizer.eos_token_id,
+          pad_token_id=pad_token_id,
       )
 
     output_ids = generated_ids[0][inputs.input_ids.shape[1] :]

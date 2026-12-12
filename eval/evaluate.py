@@ -69,17 +69,49 @@ class HallucinationChecker:
     self.id2label = self.nli.model.config.id2label
 
   def is_hallucinated(self, answer: str, retrieved_chunks: list) -> int:
-    """Trả về 1 nếu câu trả lời không được hỗ trợ bởi context (hallucination), 0 nếu trung thực."""
-    if "cannot find the answer" in answer.lower():
+    """Trả về 1 nếu câu trả lời không được bất kỳ chunk nào hỗ trợ (hallucination), 0 nếu trung thực."""
+    if not isinstance(answer, str) or not retrieved_chunks:
+      return 1
+
+    ans_lower = answer.lower()
+    if (
+        "cannot find the answer" in ans_lower
+        or "tôi không tìm thấy câu trả lời" in ans_lower
+    ):
       return 0  # Từ chối trả lời khi thiếu thông tin không bị coi là bịa đặt
 
-    context = " ".join([c["text"] for c in retrieved_chunks])
-    scores = self.nli.predict([(context, answer)])[0]
-    pred_id = int(np.argmax(scores))
-    label = self.id2label[pred_id].lower()
+    # Kiểm tra từng chunk riêng lẻ để tránh vượt giới hạn 512 token của DeBERTa NLI
+    pairs = [(c["text"], answer) for c in retrieved_chunks]
+    scores = self.nli.predict(pairs, show_progress_bar=False)
+    for row in scores:
+      label = self.id2label[int(np.argmax(row))].lower()
+      if "entail" in label:
+        return 0
+    return 1
 
-    # Nếu nhãn NLI là 'entailment' -> trung thực (0); 'contradiction' hoặc 'neutral' -> ảo giác (1)
-    return 0 if "entail" in label else 1
+
+def summarize_results(df: pd.DataFrame) -> pd.DataFrame:
+  """Tổng hợp 4 chỉ số đánh giá chính giữa Baseline và Main Model."""
+  return pd.DataFrame({
+      "Metric": [
+          "Recall@3 (%)",
+          "Recall@5 (%)",
+          "Answer F1 (%)",
+          "Hallucination Rate (%)",
+      ],
+      "Baseline (No Reranker)": [
+          round(float(df["base_recall@3"].mean()) * 100, 2),
+          round(float(df["base_recall@5"].mean()) * 100, 2),
+          round(float(df["base_f1"].mean()) * 100, 2),
+          round(float(df["base_hallucination"].mean()) * 100, 2),
+      ],
+      "Main Model (With Reranker)": [
+          round(float(df["main_recall@3"].mean()) * 100, 2),
+          round(float(df["main_recall@5"].mean()) * 100, 2),
+          round(float(df["main_f1"].mean()) * 100, 2),
+          round(float(df["main_hallucination"].mean()) * 100, 2),
+      ],
+  })
 
 
 def run_evaluation():
@@ -101,20 +133,30 @@ def run_evaluation():
     target_pdf = item["pdf_file"]
     evidence = item["evidence"]
 
-    # 1. Chạy Baseline (Không Reranker)
-    res_base = rag.ask(q, top_k=3, use_reranker=False)
-    base_recall = check_recall_at_k(res_base["chunks"], target_pdf, evidence)
-    base_f1 = compute_f1(res_base["answer"], gold)
+    # 1. Chạy Baseline (Không Reranker) — lấy Top-5 để tính Recall@5, dùng Top-3 cho LLM & Recall@3
+    base_chunks_5 = rag.retriever.retrieve(q, top_k=5, use_reranker=False)
+    base_chunks_3 = base_chunks_5[:3]
+    base_answer, _ = rag.generator.generate(
+        query=q, retrieved_chunks=base_chunks_3, lang="en"
+    )
+    base_recall_3 = check_recall_at_k(base_chunks_3, target_pdf, evidence)
+    base_recall_5 = check_recall_at_k(base_chunks_5, target_pdf, evidence)
+    base_f1 = compute_f1(base_answer, gold)
     base_halluc = hallucination_checker.is_hallucinated(
-        res_base["answer"], res_base["chunks"]
+        base_answer, base_chunks_3
     )
 
-    # 2. Chạy Main Model (Có Reranker)
-    res_main = rag.ask(q, top_k=3, use_reranker=True)
-    main_recall = check_recall_at_k(res_main["chunks"], target_pdf, evidence)
-    main_f1 = compute_f1(res_main["answer"], gold)
+    # 2. Chạy Main Model (Có Reranker) — lấy Top-5 để tính Recall@5, dùng Top-3 cho LLM & Recall@3
+    main_chunks_5 = rag.retriever.retrieve(q, top_k=5, use_reranker=True)
+    main_chunks_3 = main_chunks_5[:3]
+    main_answer, _ = rag.generator.generate(
+        query=q, retrieved_chunks=main_chunks_3, lang="en"
+    )
+    main_recall_3 = check_recall_at_k(main_chunks_3, target_pdf, evidence)
+    main_recall_5 = check_recall_at_k(main_chunks_5, target_pdf, evidence)
+    main_f1 = compute_f1(main_answer, gold)
     main_halluc = hallucination_checker.is_hallucinated(
-        res_main["answer"], res_main["chunks"]
+        main_answer, main_chunks_3
     )
 
     records.append({
@@ -122,33 +164,23 @@ def run_evaluation():
         "pdf_file": target_pdf,
         "question": q,
         "gold_answer": gold,
-        "base_answer": res_base["answer"],
-        "base_recall@3": base_recall,
+        "base_answer": base_answer,
+        "base_recall@3": base_recall_3,
         "base_f1": round(base_f1, 4),
         "base_hallucination": base_halluc,
-        "main_answer": res_main["answer"],
-        "main_recall@3": main_recall,
+        "main_answer": main_answer,
+        "main_recall@3": main_recall_3,
         "main_f1": round(main_f1, 4),
         "main_hallucination": main_halluc,
+        "base_recall@5": base_recall_5,
+        "main_recall@5": main_recall_5,
     })
 
   df = pd.DataFrame(records)
   df.to_csv(OUTPUT_CSV, index=False, encoding="utf-8-sig")
 
   print("\n================ KẾT QUẢ TỔNG HỢP (50 CÂU HỎI) ================")
-  summary = pd.DataFrame({
-      "Metric": ["Recall@3 (%)", "Answer F1 (%)", "Hallucination Rate (%)"],
-      "Baseline (No Reranker)": [
-          round(df["base_recall@3"].mean() * 100, 2),
-          round(df["base_f1"].mean() * 100, 2),
-          round(df["base_hallucination"].mean() * 100, 2),
-      ],
-      "Main Model (With Reranker)": [
-          round(df["main_recall@3"].mean() * 100, 2),
-          round(df["main_f1"].mean() * 100, 2),
-          round(df["main_hallucination"].mean() * 100, 2),
-      ],
-  })
+  summary = summarize_results(df)
   print(summary.to_string(index=False))
   print(f"\nĐã lưu kết quả chi tiết từng câu hỏi tại: {OUTPUT_CSV}")
 

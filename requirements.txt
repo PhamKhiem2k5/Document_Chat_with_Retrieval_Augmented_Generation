@@ -4,7 +4,9 @@ datasets
 sentence-transformers
 faiss-cpu
 pymupdf
-streamlit
+starlette
+uvicorn
+python-multipart
 accelerate
 bitsandbytes
 pandas
